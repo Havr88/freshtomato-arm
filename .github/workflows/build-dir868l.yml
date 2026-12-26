@@ -1,0 +1,78 @@
+name: Build Custom FreshTomato DIR-868L (2x2 PQC)
+
+on:
+  workflow_dispatch:
+    inputs:
+      make_target:
+        description: "Objetivo de Makefile (targets.mak)"
+        required: true
+        default: "dir868l_custom"
+      apply_2x2_defaults:
+        description: "Aplicar parches DIR-868L (2x2 init.c, defaults.c, Dropbear PQC, NoCatSplash ES-419)"
+        type: boolean
+        default: true
+
+jobs:
+  build-dir868l:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Free disk space on runner
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/local/share/boost
+          df -h
+
+      - name: Apply DIR-868L 2x2, PQC and Spanish NoCatSplash patches
+        if: ${{ inputs.apply_2x2_defaults }}
+        run: |
+          chmod +x custom-build/apply_dir868l_defaults.sh
+          ./custom-build/apply_dir868l_defaults.sh .
+          git diff -- release/src-rt-6.x.4708/router/shared/defaults.c release/src-rt-6.x.4708/router/rc/init.c release/src-rt-6.x.4708/router/dropbear/src/default_options.h | head -n 120
+
+      - name: Compile DIR-868L firmware via official Docker Makefile
+        run: |
+          make -C docker build.noit.${{ inputs.make_target }}
+
+      - name: Verify Dropbear PQC (ML-KEM-768, sntrup761) and SHA2-512 in compiled binary
+        if: ${{ inputs.apply_2x2_defaults }}
+        run: |
+          DROPBEAR_BIN="$(find release/src-rt-6.x.4708/router/arm-uclibc/target -name dropbearmulti | head -n 1)"
+          if [ -z "$DROPBEAR_BIN" ] || [ ! -f "$DROPBEAR_BIN" ]; then
+            echo "[ERROR] No se encontro dropbearmulti compilado" >&2
+            exit 1
+          fi
+          strings "$DROPBEAR_BIN" | grep -iE 'mlkem768|sntrup761|hmac-sha2-512' | head -n 10
+          strings "$DROPBEAR_BIN" | grep -qi 'mlkem768' || { echo "[ERROR] Falta MLKEM768 en Dropbear" >&2; exit 1; }
+          strings "$DROPBEAR_BIN" | grep -qi 'sntrup761' || { echo "[ERROR] Falta SNTRUP761 en Dropbear" >&2; exit 1; }
+          strings "$DROPBEAR_BIN" | grep -qi 'hmac-sha2-512' || { echo "[ERROR] Falta HMAC-SHA2-512 en Dropbear" >&2; exit 1; }
+          echo "[OK] Dropbear PQC + SHA2-512 verificados en $DROPBEAR_BIN"
+
+      - name: Collect .trx images, validate size & HDR0 magic and generate SHA512SUMS / SHA256SUMS
+        run: |
+          mkdir -p dist
+          cp -v release/src-rt-6.x.4708/image/*DIR868L*.trx dist/
+          ls -lh dist/
+          for f in dist/*.trx; do
+            sz="$(stat -c%s "$f")"
+            magic="$(head -c 4 "$f")"
+            echo "Imagen: $f ($sz bytes, magic=$magic)"
+            if [ "$sz" -lt 4194304 ] || [ "$sz" -ge 33554432 ]; then
+              echo "[ERROR] Tamaño fuera de rango seguro (4 MB..32 MB): $sz bytes" >&2
+              exit 1
+            fi
+            if [ "$magic" != "HDR0" ]; then
+              echo "[ERROR] Cabecera TRX invalida (esperado HDR0, obtenido $magic)" >&2
+              exit 1
+            fi
+          done
+          (cd dist && sha512sum *.trx > SHA512SUMS.txt && sha256sum *.trx > SHA256SUMS.txt)
+          cat dist/SHA512SUMS.txt
+
+      - name: Upload firmware artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: freshtomato-dir868l-2x2-pqc
+          path: dist/
+          retention-days: 14

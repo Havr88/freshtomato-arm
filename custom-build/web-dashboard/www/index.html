@@ -1,0 +1,465 @@
+<!DOCTYPE html>
+<html lang="es-419" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DIR-868L-2x2 · Control Center</title>
+  <link rel="stylesheet" href="/assets/vendor/uplot.min.css">
+  <link rel="stylesheet" href="/assets/styles.css">
+  <script defer src="/assets/vendor/uplot.iife.min.js"></script>
+  <script defer src="/assets/app.js"></script>
+  <script defer src="/assets/vendor/alpine.min.js"></script>
+</head>
+<body x-data="dir868lApp()" x-init="init()">
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="brand">
+        <div>
+          <div class="brand-title" x-text="t.hostname">DIR868L-2x2</div>
+          <div class="kpi-sub">FreshTomato Control</div>
+        </div>
+        <span class="badge" :class="t.wan_down ? 'b-danger' : 'b-ok'">
+          <span class="dot"></span>
+          <span x-text="t.wan_down ? 'WAN OFF' : 'ONLINE'">ONLINE</span>
+        </span>
+      </div>
+
+      <nav class="nav">
+        <button class="nav-btn" :class="{active: tab==='overview'}" @click="tab='overview'">Resumen en vivo</button>
+        <button class="nav-btn" :class="{active: tab==='clients'}" @click="tab='clients'">Clientes y MAC</button>
+        <button class="nav-btn" :class="{active: tab==='wifi'}" @click="tab='wifi'">Wi-Fi 2x2 y Antenas</button>
+        <button class="nav-btn" :class="{active: tab==='network'}" @click="tab='network'; fetchNetwork()">Red, Switch y Puertos</button>
+        <button class="nav-btn" :class="{active: tab==='tools'}" @click="tab='tools'">Herramientas de Red</button>
+        <button class="nav-btn" :class="{active: tab==='system'}" @click="tab='system'">Sistema, Kernel y LEDs</button>
+        <button class="nav-btn" :class="{active: tab==='telegram'}" @click="tab='telegram'">Telegram y FastPath</button>
+        <button class="nav-btn" :class="{active: tab==='entware'}" @click="tab='entware'">Entware y Portal</button>
+        <button class="nav-btn" :class="{active: tab==='logs'}" @click="tab='logs'; fetchLogs()">Logs y Base JSON</button>
+      </nav>
+    </aside>
+
+    <main class="main">
+      <div class="topbar">
+        <div>
+          <strong x-text="t.firmware || 'FreshTomato ARM'"></strong>
+          <div class="kpi-sub">WAN: <span class="mono" x-text="t.wan_ip || '-'"></span> · Uptime: <span x-text="fmtUptime(t.uptime_sec)"></span></div>
+        </div>
+        <div class="actions">
+          <button class="btn btn-sm" @click="toggleSound()" x-text="soundOn ? 'Sonido: ON' : 'Sonido: OFF'"></button>
+          <button class="btn btn-sm" @click="enableBrowserNotifs()" x-text="notifPerm==='granted' ? 'Alertas: ON' : 'Alertas Web'"></button>
+          <button class="btn btn-sm" @click="toggleTheme()" x-text="theme==='dark' ? 'Tema Claro' : 'Tema Oscuro'"></button>
+          <button class="btn btn-sm btn-primary" @click="sysAction('heal')">Diagnóstico /heal</button>
+        </div>
+      </div>
+
+      <!-- 1. RESUMEN EN VIVO -->
+      <section x-show="tab==='overview'">
+        <div class="grid-kpi">
+          <div class="card">
+            <div class="kpi-label">Temperatura CPU</div>
+            <div class="kpi-val" x-text="t.cpu_temp + ' °C'"></div>
+            <div class="kpi-sub">Carga: <span class="mono" x-text="t.load.join(' ')"></span></div>
+            <div class="bar"><div class="bar-fill" :style="`width:${Math.min(100,t.cpu_temp)}%;background:${t.cpu_temp>=80?'var(--danger)':'var(--ok)'}`"></div></div>
+          </div>
+          <div class="card">
+            <div class="kpi-label">NVRAM (Límite CFE 32 KB)</div>
+            <div class="kpi-val" x-text="t.nvram.pct + '%'"></div>
+            <div class="kpi-sub mono" x-text="`${t.nvram.used} / ${t.nvram.limit} B`"></div>
+            <div class="bar"><div class="bar-fill" :style="`width:${t.nvram.pct}%;background:${t.nvram.pct>=92?'var(--danger)':'var(--warn)'}`"></div></div>
+          </div>
+          <div class="card">
+            <div class="kpi-label">RAM / JFFS2 NAND</div>
+            <div class="kpi-val" x-text="Math.round(t.jffs_kb.free/1024) + ' MB'"></div>
+            <div class="kpi-sub">JFFS2 libre · RAM disp: <span x-text="Math.round(t.ram_kb.avail/1024) + ' MB'"></span></div>
+          </div>
+          <div class="card">
+            <div class="kpi-label">Tráfico WAN · Conntrack</div>
+            <div class="kpi-val" x-text="`${rate.rxMbps} / ${rate.txMbps}`"></div>
+            <div class="kpi-sub">Mbps Rx/Tx · Sockets: <span class="mono" x-text="`${t.conntrack.active}/${t.conntrack.max}`"></span></div>
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <div class="kpi-label" style="margin-bottom:0.5rem">Tráfico WAN en tiempo real (uPlot)</div>
+            <div id="wanChart" class="chart-host"></div>
+          </div>
+          <div class="card">
+            <div class="kpi-label" style="margin-bottom:0.5rem">Temperatura CPU (°C) y Sesiones Conntrack (uPlot)</div>
+            <div id="healthChart" class="chart-host"></div>
+          </div>
+        </div>
+
+        <div class="card" style="margin-bottom:1rem">
+          <div class="kpi-label" style="margin-bottom:0.6rem">Actividad en vivo por cliente (Conntrack sockets · rojo = MAC aleatoria)</div>
+          <template x-for="c in clients.slice(0,10)" :key="c.mac">
+            <div style="margin-bottom:0.55rem">
+              <div style="display:flex;justify-content:space-between;font-size:0.78rem">
+                <span x-text="(c.person || c.hostname) + ' (' + c.ip + ') · ' + c.mac"></span>
+                <span class="mono" x-text="c.sockets + ' sockets'"></span>
+              </div>
+              <div class="bar"><div class="bar-fill" :style="`width:${Math.max(4, Math.round((c.sockets/maxSockets)*100))}%;background:${c.randomized?'var(--danger)':'var(--accent)'}`"></div></div>
+            </div>
+          </template>
+        </div>
+      </section>
+
+      <!-- 2. CLIENTES Y CONTROL MAC -->
+      <section x-show="tab==='clients'" style="display:none">
+        <div class="card" style="margin-bottom:1rem">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.6rem">
+            <div>
+              <strong>Control de acceso a Internet por MAC (cable + Wi-Fi)</strong>
+              <div class="kpi-sub">Registro en /jffs/etc/mac_registry.tsv (0 bytes en NVRAM)</div>
+            </div>
+            <div class="actions">
+              <span class="badge" :class="aclMode==='strict'?'b-danger':'b-info'" x-text="'Modo: ' + aclMode.toUpperCase()"></span>
+              <button class="btn btn-sm" @click="setAclMode('monitor')">Monitor</button>
+              <button class="btn btn-sm btn-danger" @click="setAclMode('strict')">Strict</button>
+            </div>
+          </div>
+          <div class="form-grid">
+            <input class="input mono" placeholder="MAC (AA:BB:CC:DD:EE:FF)" x-model="macForm.mac">
+            <input class="input" placeholder="Persona" x-model="macForm.person">
+            <input class="input" placeholder="Oficina / Ubicación" x-model="macForm.comment">
+            <input class="input mono" placeholder="dhcp o IP fija (10.0.0.X)" x-model="macForm.static_ip">
+            <button class="btn btn-primary" @click="saveMac()" x-text="macForm.action==='edit'?'Actualizar MAC':'Agregar MAC'"></button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div style="margin-bottom:0.7rem"><input class="input" placeholder="Filtrar por MAC, IP, persona u oficina..." x-model="clientFilter"></div>
+          <div class="table-wrap">
+            <table>
+              <thead><tr><th>Estado</th><th>MAC / Tipo</th><th>IP</th><th>Persona / Host</th><th>Ubicación</th><th>Sockets</th><th>Acciones</th></tr></thead>
+              <tbody>
+                <template x-for="c in filteredClients" :key="c.mac">
+                  <tr>
+                    <td><span class="badge" :class="c.status==='allow'?'b-ok':(c.status==='block'?'b-danger':'b-warn')" x-text="c.status"></span></td>
+                    <td class="mono"><span x-text="c.mac"></span> <span class="badge" :class="c.randomized?'b-danger':'b-ok'" x-text="c.randomized?'RAND':'OUI'"></span></td>
+                    <td class="mono" x-text="c.ip + (c.ip_mode==='static'?' (Fija)':'')"></td>
+                    <td x-text="c.person || c.hostname"></td>
+                    <td x-text="c.comment || '-'"></td>
+                    <td class="mono" x-text="c.sockets"></td>
+                    <td class="actions">
+                      <button class="btn btn-sm" @click="editClient(c)">Editar</button>
+                      <button class="btn btn-sm btn-ok" x-show="c.registered && c.status!=='allow'" @click="macAction('allow', c.mac)">Permitir</button>
+                      <button class="btn btn-sm btn-danger" x-show="c.registered && c.status!=='block'" @click="macAction('block', c.mac)">Bloquear</button>
+                      <button class="btn btn-sm" x-show="c.registered" @click="macAction('del', c.mac)">Quitar</button>
+                    </td>
+                  </tr>
+                </template>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- 3. WI-FI 2x2 Y ANTENAS -->
+      <section x-show="tab==='wifi'" style="display:none">
+        <div class="card" style="margin-bottom:1rem">
+          <strong>Esquema físico de antenas DIR-868L (Máscara 2x2 bloqueada en 5 = 0b101)</strong>
+          <div class="antennas">
+            <div class="ant"><div class="ant-stick"></div><span>2.4G C0</span></div>
+            <div class="ant"><div class="ant-stick off"></div><span>2.4G C1 (OFF)</span></div>
+            <div class="ant"><div class="ant-stick"></div><span>2.4G C2</span></div>
+            <div class="ant"><div class="ant-stick"></div><span>5G C0</span></div>
+            <div class="ant"><div class="ant-stick off"></div><span>5G C1 (OFF)</span></div>
+            <div class="ant"><div class="ant-stick"></div><span>5G C2</span></div>
+          </div>
+        </div>
+        <div class="grid-2">
+          <template x-for="b in ['wl0','wl1']" :key="b">
+            <div class="card">
+              <strong x-text="b==='wl0' ? 'Radio 2,4 GHz (eth1 · BCM4331)' : 'Radio 5 GHz (eth2 · BCM4360)'"></strong>
+              <div class="kpi-sub">txchain=<span class="mono" x-text="wifi[b].txchain"></span> · rxchain=<span class="mono" x-text="wifi[b].rxchain"></span> · Seguridad: <span x-text="wifi[b].security"></span></div>
+              <div class="form-grid">
+                <div><label class="kpi-label">SSID</label><input class="input" x-model="wifi[b].ssid"></div>
+                <div><label class="kpi-label">Chanspec</label><input class="input mono" x-model="wifi[b].chanspec"></div>
+                <div><label class="kpi-label">DTIM</label><select class="select" x-model="wifi[b].dtim"><option value="1">1</option><option value="3">3 (ahorro)</option></select></div>
+                <div><label class="kpi-label">FrameBurst</label><select class="select" x-model="wifi[b].frameburst"><option value="on">on</option><option value="off">off</option></select></div>
+              </div>
+              <div class="actions" style="margin-top:0.8rem">
+                <label style="font-size:0.82rem"><input type="checkbox" x-model="wifi[b].radio"> Radio encendido</label>
+                <button class="btn btn-primary btn-sm" @click="saveWifi(b, true)">Guardar y aplicar</button>
+              </div>
+            </div>
+          </template>
+        </div>
+      </section>
+
+      <!-- 3B. RED, SWITCH Y REENVIO DE PUERTOS -->
+      <section x-show="tab==='network'" style="display:none">
+        <div class="card" style="margin-bottom:1rem">
+          <strong>Estado del Switch Gigabit (`robocfg`)</strong>
+          <div class="grid-kpi" style="margin-top:0.7rem">
+            <template x-for="p in netCfg.ports" :key="p.port">
+              <div class="card" style="padding:0.7rem;text-align:center">
+                <div class="kpi-label" x-text="p.vlan===2 ? 'WAN (Puerto ' + p.port + ')' : 'LAN ' + (p.port+1)"></div>
+                <div style="margin-top:0.35rem"><span class="badge" :class="p.link==='DOWN'?'b-warn':'b-ok'" x-text="p.link"></span></div>
+              </div>
+            </template>
+          </div>
+        </div>
+        <div class="card" style="margin-bottom:1rem">
+          <strong>Matriz Visual de VLANs por Puerto (estilo LuCI Switch)</strong>
+          <div class="table-wrap" style="margin-top:0.6rem">
+            <table>
+              <thead><tr><th>VLAN</th><th>LAN 1 (P0)</th><th>LAN 2 (P1)</th><th>LAN 3 (P2)</th><th>LAN 4 (P3)</th><th>WAN (P4)</th><th>CPU (P5)</th></tr></thead>
+              <tbody>
+                <template x-for="v in (netCfg.vlans || [])" :key="v.id">
+                  <tr>
+                    <td x-text="v.name"></td>
+                    <template x-for="pid in ['0','1','2','3','4','5']" :key="pid">
+                      <td>
+                        <span class="badge"
+                          :class="(v.ports||'').includes(pid+'t') ? 'b-info' : ((v.ports||'').split(' ').some(x=>x.replace('*','')===pid) ? 'b-ok' : 'b-warn')"
+                          x-text="(v.ports||'').includes(pid+'t') ? 'Tagged' : ((v.ports||'').split(' ').some(x=>x.replace('*','')===pid) ? 'Untagged' : 'Off')"></span>
+                      </td>
+                    </template>
+                  </tr>
+                </template>
+              </tbody>
+            </table>
+          </div>
+        </div>
+        <div class="grid-2">
+          <div class="card">
+            <strong>DHCP e IPv6 (Basic -> Network)</strong>
+            <div class="form-grid">
+              <div><label class="kpi-label">DHCP Inicio</label><input class="input mono" x-model="netCfg.dhcp_start"></div>
+              <div><label class="kpi-label">DHCP Fin</label><input class="input mono" x-model="netCfg.dhcp_end"></div>
+              <div><label class="kpi-label">Lease (min)</label><input class="input mono" x-model="netCfg.dhcp_lease"></div>
+              <div><label class="kpi-label">IPv6 WAN</label>
+                <select class="select" x-model="netCfg.ipv6_service">
+                  <option value="">Desactivado</option>
+                  <option value="native-pd">DHCPv6 Prefix Delegation</option>
+                  <option value="native">Native IPv6</option>
+                </select>
+              </div>
+            </div>
+            <div class="actions" style="margin-top:0.75rem"><button class="btn btn-primary btn-sm" @click="saveNetwork()">Guardar Red/IPv6</button></div>
+          </div>
+          <div class="card">
+            <strong>Reenvío de Puertos (Port Forwarding)</strong>
+            <div class="form-grid">
+              <select class="select" x-model="pfForm.proto"><option value="1">TCP</option><option value="2">UDP</option><option value="3">Ambos</option></select>
+              <input class="input mono" placeholder="Puerto Ext (ej. 8080)" x-model="pfForm.ext">
+              <input class="input mono" placeholder="Puerto Int" x-model="pfForm.int">
+              <input class="input mono" placeholder="IP LAN (10.0.0.X)" x-model="pfForm.ip">
+              <input class="input" placeholder="Descripción" x-model="pfForm.desc">
+              <button class="btn btn-primary btn-sm" @click="addPortForward()">Agregar regla</button>
+            </div>
+            <div class="table-wrap" style="margin-top:0.65rem">
+              <table>
+                <thead><tr><th>Proto</th><th>Ext → Int</th><th>IP Destino</th><th>Desc</th></tr></thead>
+                <tbody>
+                  <template x-for="(r,i) in netCfg.portforward" :key="i">
+                    <tr><td x-text="r.proto==='1'?'TCP':(r.proto==='2'?'UDP':'TCP+UDP')"></td><td class="mono" x-text="`${r.ext} → ${r.int}`"></td><td class="mono" x-text="r.ip"></td><td x-text="r.desc"></td></tr>
+                  </template>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 3C. HERRAMIENTAS DE RED -->
+      <section x-show="tab==='tools'" style="display:none">
+        <div class="card">
+          <strong>Herramientas de Red (Ping, Traceroute, NSLookup, Wake-on-LAN)</strong>
+          <div class="form-grid" style="margin-top:0.7rem">
+            <select class="select" x-model="toolForm.tool">
+              <option value="ping">Ping (4 paquetes)</option>
+              <option value="traceroute">Traceroute (12 saltos)</option>
+              <option value="nslookup">NSLookup (DNS local 127.0.0.1)</option>
+              <option value="wol">Wake-on-LAN (MAC AA:BB:CC:DD:EE:FF)</option>
+            </select>
+            <input class="input mono" placeholder="IP, dominio o MAC" x-model="toolForm.target" @keyup.enter="runNetTool()">
+            <button class="btn btn-primary" @click="runNetTool()">Ejecutar</button>
+          </div>
+          <pre class="log-box mono" style="margin-top:0.8rem" x-text="toolOut || 'Seleccione una herramienta y presione Ejecutar.'"></pre>
+        </div>
+      </section>
+
+      <!-- 4. SISTEMA, KERNEL Y LEDS -->
+      <section x-show="tab==='system'" style="display:none">
+        <div class="grid-2">
+          <div class="card">
+            <strong>Control de LEDs y botón físico</strong>
+            <div class="actions" style="margin-top:0.75rem">
+              <button class="btn btn-ok" @click="sysAction('led',{mode:'on'})">Blanco (Auto)</button>
+              <button class="btn" @click="sysAction('led',{mode:'off'})">Apagar (Noche)</button>
+              <button class="btn btn-danger" @click="sysAction('led',{mode:'alert'})">Ámbar (Alerta)</button>
+              <button class="btn btn-primary" @click="sysAction('led',{mode:'blink'})">Parpadear</button>
+            </div>
+            <div style="margin-top:1rem">
+              <strong>Kernel /proc/sys y Respaldo NVRAM</strong>
+              <div class="kpi-sub">rmem_max: <span class="mono" x-text="sys.rmem_max"></span> · min_free_kbytes: <span class="mono" x-text="sys.min_free_kb"></span></div>
+              <div class="actions" style="margin-top:0.65rem">
+                <button class="btn btn-sm" @click="sysAction('sysctl')">Reaplicar sysctl_tuning.sh</button>
+                <button class="btn btn-sm btn-primary" @click="sysAction('backup')">Respaldo NVRAM ahora</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <strong>Interruptores de sistema (NVRAM)</strong>
+            <div class="form-grid" style="margin-top:0.7rem">
+              <button class="btn btn-sm" @click="sysAction('toggle',{key:'ctf_disable',value:sys.ctf_disable==='0'?'1':'0'})" x-text="'CTF: ' + (sys.ctf_disable==='0'?'ON':'OFF')"></button>
+              <button class="btn btn-sm" :class="sys.anti_hotspot?'btn-danger':'btn-ok'" @click="sysAction('anti_hotspot',{enable:!sys.anti_hotspot})" x-text="'Anti-Hotspot (TTL=1): ' + (sys.anti_hotspot?'ON':'OFF')"></button>
+              <button class="btn btn-sm" @click="sysAction('toggle',{key:'usb_enable',value:sys.usb_enable==='1'?'0':'1'})" x-text="'USB: ' + (sys.usb_enable==='1'?'ON':'OFF')"></button>
+              <button class="btn btn-sm" @click="sysAction('toggle',{key:'smbd_enable',value:sys.smbd_enable==='1'?'0':'1'})" x-text="'Samba SMB: ' + (sys.smbd_enable==='1'?'ON':'OFF')"></button>
+              <button class="btn btn-sm" @click="sysAction('toggle',{key:'ftp_enable',value:sys.ftp_enable==='1'?'0':'1'})" x-text="'FTP-SSL: ' + (sys.ftp_enable==='1'?'ON':'OFF')"></button>
+              <button class="btn btn-sm" @click="sysAction('toggle',{key:'dnssec_enable',value:sys.dnssec_enable==='1'?'0':'1'})" x-text="'DNSSEC: ' + (sys.dnssec_enable==='1'?'ON':'OFF')"></button>
+              <button class="btn btn-sm" @click="sysAction('toggle',{key:'stubby_proxy',value:sys.stubby_proxy==='1'?'0':'1'})" x-text="'Stubby: ' + (sys.stubby_proxy==='1'?'ON':'OFF')"></button>
+              <button class="btn btn-sm" @click="sysAction('toggle',{key:'nf_pptp',value:sys.nf_pptp==='1'?'0':'1'})" x-text="'ALG PPTP: ' + (sys.nf_pptp==='1'?'ON':'OFF')"></button>
+              <button class="btn btn-sm" @click="sysAction('toggle',{key:'nf_h323',value:sys.nf_h323==='1'?'0':'1'})" x-text="'ALG H323: ' + (sys.nf_h323==='1'?'ON':'OFF')"></button>
+            </div>
+            <div style="margin-top:0.85rem">
+              <div class="kpi-label">SSH Authorized Keys y Estadísticas rstats</div>
+              <textarea class="input mono" rows="2" placeholder="ssh-ed25519 AAAA... usuario@host" x-model="sys.sshd_authkeys" style="margin-top:0.35rem"></textarea>
+              <div class="actions" style="margin-top:0.45rem">
+                <button class="btn btn-sm btn-primary" @click="sysAction('save_ssh_keys',{authkeys:sys.sshd_authkeys,sshd_pass:sys.sshd_pass})">Guardar Llaves SSH</button>
+                <span class="kpi-sub mono" x-text="'rstats: ' + (sys.rstats||[]).map(x=>x.name).join(', ')"></span>
+              </div>
+            </div>
+            <div style="margin-top:0.9rem">
+              <div class="kpi-label">Respaldos en /jffs/backups/ (clic para descargar)</div>
+              <template x-for="bk in sys.backups.slice(0,5)" :key="bk.name">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-top:0.35rem">
+                  <span class="kpi-sub mono" x-text="`${bk.name} (${bk.size} B)`"></span>
+                  <button class="btn btn-sm" @click="downloadBackup(bk.name)">Descargar</button>
+                </div>
+              </template>
+            </div>
+            <div class="actions" style="margin-top:0.9rem">
+              <button class="btn btn-sm" @click="sysAction('service',{service:'dnsmasq'})">Reiniciar dnsmasq</button>
+              <button class="btn btn-sm" @click="sysAction('service',{service:'wireless'})">Reiniciar Wi-Fi</button>
+              <button class="btn btn-sm btn-danger" @click="rebootRouter()">Reiniciar Router</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <strong>Acceso remoto seguro (Cloudflare Tunnel / Alternativa para kernel 2.6.36)</strong>
+          <p class="kpi-sub" style="margin:0.45rem 0;line-height:1.5"><code>cloudflared</code> oficial (Go moderno) requiere kernel Linux ≥ 3.2 y falla con <em>kernel too old</em> en <code>2.6.36.4brcmarm</code>. Ejecute <code>cloudflared</code> en cualquier PC, Raspberry Pi o servidor de su LAN apuntando a este Dashboard:</p>
+          <pre class="log-box mono" style="max-height:110px">cloudflared tunnel --url https://10.0.0.1:8443 --no-tls-verify</pre>
+        </div>
+      </section>
+
+      <!-- 5. TELEGRAM Y COPILOTO FASTPATH -->
+      <section x-show="tab==='telegram'" style="display:none">
+        <div class="grid-2">
+          <div class="card">
+            <strong>Copiloto Híbrido (FastPath 0 tokens + LLM)</strong>
+            <div class="chat-box" style="margin-top:0.6rem">
+              <template x-for="(m,i) in chatLog" :key="i">
+                <div class="msg" :class="m.from==='user'?'msg-u':'msg-b'" x-text="m.text"></div>
+              </template>
+            </div>
+            <div style="display:flex;gap:0.5rem">
+              <input class="input" placeholder="Ej: temperatura, seguridad pqc, heal, ! pregunta compleja..." x-model="chatInput" @keyup.enter="sendChat()">
+              <button class="btn btn-primary" @click="sendChat()">Enviar</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <strong>Credenciales seguras (chmod 600 en /jffs/etc/)</strong>
+            <div class="kpi-sub" style="margin:0.35rem 0">Telegram: <span x-text="tg.telegram_configured?'Configurado':'Pendiente'"></span> · Agente IA: <span x-text="tg.ai_configured?'Configurado':'Pendiente'"></span></div>
+            <div class="form-grid">
+              <input class="input" type="password" placeholder="BOT_TOKEN (@BotFather)" x-model="tgForm.bot_token">
+              <input class="input mono" placeholder="CHAT_ID autorizado" x-model="tgForm.chat_id">
+            </div>
+            <div class="actions" style="margin:0.6rem 0 1rem">
+              <button class="btn btn-sm btn-primary" @click="saveTelegram()">Guardar Telegram</button>
+              <button class="btn btn-sm" @click="api('telegram',{action:'test'}).then(()=>notify('Prueba enviada.'))">Probar aviso</button>
+            </div>
+            <div class="form-grid">
+              <select class="select" x-model="aiForm.provider"><option value="gemini">Gemini</option><option value="openai">OpenAI / Compatible</option></select>
+              <input class="input" placeholder="Modelo (ej. gemini-2.5-flash)" x-model="aiForm.model">
+              <input class="input" type="password" placeholder="AI_API_KEY" x-model="aiForm.api_key">
+              <input class="input" placeholder="AI_BASE_URL (opcional)" x-model="aiForm.base_url">
+            </div>
+            <div class="actions" style="margin-top:0.6rem"><button class="btn btn-sm btn-primary" @click="saveAi()">Guardar Agente IA</button></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 6. ENTWARE Y PORTAL CAUTIVO -->
+      <section x-show="tab==='entware'" style="display:none">
+        <div class="grid-2">
+          <div class="card">
+            <strong>Entware sin USB (`/jffs/opt` · armv7sf-k2.6)</strong>
+            <div class="kpi-sub" style="margin:0.4rem 0" x-text="entware.installed ? 'Instalado (' + entware.packages.length + ' paquetes)' : 'No instalado aún en /jffs/opt.'"></div>
+            <div class="actions" style="margin-bottom:0.65rem">
+              <button class="btn btn-sm btn-primary" x-show="!entware.installed" @click="entwareAction('setup')">Instalar Entware (/jffs/opt)</button>
+              <button class="btn btn-sm btn-ok" x-show="entware.installed" @click="entwareAction('bundle')">Instalar Bundle Curado</button>
+            </div>
+            <div style="display:flex;gap:0.45rem;margin-bottom:0.65rem" x-show="entware.installed">
+              <input class="input mono" placeholder="Paquete opkg (ej. htop, tcpdump, jq)" x-model="entwarePkg">
+              <button class="btn btn-sm btn-primary" @click="entwareAction('install', entwarePkg)">Instalar</button>
+              <button class="btn btn-sm btn-danger" @click="entwareAction('remove', entwarePkg)">Quitar</button>
+            </div>
+            <pre class="log-box mono" style="max-height:110px;margin-bottom:0.6rem" x-show="entwareOut" x-text="entwareOut"></pre>
+            <div class="log-box mono" style="max-height:220px" x-text="entware.packages.join('\n') || 'Sin paquetes Entware listados.'"></div>
+          </div>
+          <div class="card">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:0.5rem">
+              <strong>Portal Cautivo NoCatSplash ES-419</strong>
+              <button class="btn btn-sm" :class="portal.nocat_enable?'btn-danger':'btn-ok'" @click="togglePortal()" x-text="portal.nocat_enable?'Desactivar Portal':'Activar Portal'"></button>
+            </div>
+            <div class="kpi-sub" style="margin:0.45rem 0">Portal Login (puerto 8088): <span class="mono">http://10.0.0.1:8088/portal/</span> · NoCat: <span class="mono" x-text="portal.splash_path"></span></div>
+            <div class="form-grid" style="margin-bottom:0.7rem">
+              <input class="input" placeholder="Usuario (3-32)" x-model="userForm.user">
+              <input class="input" type="password" placeholder="Contraseña (min 4)" x-model="userForm.password">
+              <input class="input mono" placeholder="Horas (ej. 8)" x-model="userForm.hours">
+              <input class="input" placeholder="Comentario" x-model="userForm.comment">
+              <button class="btn btn-primary btn-sm" @click="portalAction('add_user', userForm)">Crear usuario</button>
+            </div>
+            <div class="kpi-label">Usuarios registrados (bcrypt en /jffs/etc/portal_users.tsv)</div>
+            <template x-for="u in (portal.users||[])" :key="u.user">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-top:0.35rem">
+                <span class="kpi-sub mono" x-text="`${u.user} (${u.hours}h) · ${u.comment}`"></span>
+                <button class="btn btn-sm btn-danger" @click="portalAction('del_user',{user:u.user})">Eliminar</button>
+              </div>
+            </template>
+            <div class="kpi-label" style="margin-top:0.75rem">Sesiones temporales activas</div>
+            <template x-for="s in (portal.sessions||[])" :key="s.mac">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-top:0.35rem">
+                <span class="kpi-sub mono" x-text="`${s.user} · ${s.mac} (${s.rem_min} min)`"></span>
+                <button class="btn btn-sm btn-danger" @click="portalAction('revoke_session',{mac:s.mac})">Revocar</button>
+              </div>
+            </template>
+          </div>
+        </div>
+      </section>
+
+      <!-- 7. LOGS Y BASE JSON -->
+      <section x-show="tab==='logs'" style="display:none">
+        <div class="grid-2">
+          <div class="card">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:0.6rem">
+              <strong>Logs del router</strong>
+              <div class="actions">
+                <button class="btn btn-sm" @click="logSrc='syslog'; fetchLogs()">syslog</button>
+                <button class="btn btn-sm" @click="logSrc='dmesg'; fetchLogs()">dmesg</button>
+              </div>
+            </div>
+            <pre class="log-box mono" x-text="logLines.join('\n')"></pre>
+          </div>
+          <div class="card">
+            <strong style="display:block;margin-bottom:0.6rem">Base de conocimiento (`/jffs/etc/router_kb.json`)</strong>
+            <pre class="log-box mono" x-text="JSON.stringify(kb, null, 2)"></pre>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div class="toasts">
+    <template x-for="toast in toasts" :key="toast.id">
+      <div class="toast" :class="{err: toast.isErr}" x-text="toast.msg"></div>
+    </template>
+  </div>
+</body>
+</html>

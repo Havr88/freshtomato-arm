@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="es-419">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Portal de Acceso — Red Local</title>
+  <style>
+    :root { --bg:#070b14; --card:rgba(15,23,42,.82); --border:rgba(148,163,184,.2); --text:#f1f5f9; --muted:#94a3b8; --accent:#10b981; --soft:rgba(16,185,129,.16); --btn:linear-gradient(135deg,#059669,#10b981); }
+    body.unauth { --accent:#ef4444; --soft:rgba(239,68,68,.16); --btn:linear-gradient(135deg,#b91c1c,#ef4444); }
+    * { box-sizing:border-box; margin:0; padding:0; }
+    body { min-height:100dvh; font-family:system-ui,-apple-system,sans-serif; background:radial-gradient(circle at 20% 15%,var(--soft),transparent 45%),var(--bg); color:var(--text); display:flex; align-items:center; justify-content:center; padding:1rem; }
+    .card { width:100%; max-width:430px; background:var(--card); backdrop-filter:blur(16px); border:1px solid var(--border); border-top:2px solid var(--accent); border-radius:20px; padding:1.45rem; box-shadow:0 18px 46px rgba(0,0,0,.48); }
+    .top { display:flex; justify-content:space-between; align-items:center; gap:.5rem; margin-bottom:1rem; }
+    .title { font-size:1.12rem; font-weight:800; }
+    .sub { font-size:.78rem; color:var(--muted); margin-top:.15rem; }
+    .badge { padding:.3rem .65rem; border-radius:999px; font-size:.72rem; font-weight:700; color:var(--accent); background:var(--soft); border:1px solid var(--accent); }
+    .grid { display:grid; grid-template-columns:1fr 1fr; gap:.55rem; margin-bottom:1rem; }
+    .box { background:rgba(2,6,23,.5); border:1px solid var(--border); border-radius:12px; padding:.6rem .72rem; }
+    .box.wide { grid-column:1/-1; }
+    .k { font-size:.67rem; color:var(--muted); text-transform:uppercase; letter-spacing:.04em; }
+    .v { font-size:.84rem; font-family:ui-monospace,monospace; margin-top:.15rem; word-break:break-all; }
+    .field { width:100%; padding:.7rem .8rem; border-radius:10px; border:1px solid var(--border); background:#0b1220; color:var(--text); font-size:.9rem; margin-bottom:.65rem; }
+    .btn { width:100%; padding:.85rem; border:0; border-radius:12px; background:var(--btn); color:#fff; font-weight:700; font-size:.96rem; cursor:pointer; }
+    .btn:disabled { opacity:.5; cursor:not-allowed; }
+    .alert { display:none; padding:.8rem; border-radius:12px; margin-bottom:.9rem; font-size:.82rem; line-height:1.45; background:var(--soft); border:1px solid var(--accent); color:#fecaca; }
+    .alert.show { display:block; }
+    .ok-msg { display:none; padding:.85rem; border-radius:12px; background:rgba(16,185,129,.18); border:1px solid #10b981; font-size:.86rem; text-align:center; }
+    .ok-msg.show { display:block; }
+  </style>
+</head>
+<body class="unauth">
+  <main class="card">
+    <div class="top">
+      <div><div class="title">Acceso a Internet</div><div class="sub">D-Link DIR-868L · Control de Red</div></div>
+      <span class="badge" id="stBadge">Verificando...</span>
+    </div>
+
+    <div class="grid">
+      <div class="box"><div class="k">Sistema / Navegador</div><div class="v" id="osBr">-</div></div>
+      <div class="box"><div class="k">IP · Host</div><div class="v" id="ipHost">-</div></div>
+      <div class="box wide"><div class="k">Dirección MAC</div><div class="v" id="macVal">-</div></div>
+    </div>
+
+    <div class="alert" id="errBox"></div>
+    <div class="ok-msg" id="okBox">Acceso autorizado. Ya puede navegar por Internet.</div>
+
+    <form id="loginForm">
+      <input class="field" id="u" autocomplete="username" placeholder="Usuario" required>
+      <input class="field" id="p" type="password" autocomplete="current-password" placeholder="Contraseña" required>
+      <button class="btn" id="submitBtn" type="submit">Iniciar sesión y conectarse</button>
+    </form>
+  </main>
+
+  <script>
+    (async function () {
+      var ua = navigator.userAgent || "";
+      var os = /Android/i.test(ua) ? "Android" : (/iPhone|iPad/i.test(ua) ? "iOS" : (/Windows/i.test(ua) ? "Windows" : (/Mac/i.test(ua) ? "macOS" : "Linux")));
+      var br = /Edg\//i.test(ua) ? "Edge" : (/Firefox/i.test(ua) ? "Firefox" : (/Chrome/i.test(ua) ? "Chrome" : "Safari"));
+      document.getElementById("osBr").textContent = os + " · " + br;
+
+      var errBox = document.getElementById("errBox");
+      var okBox = document.getElementById("okBox");
+      var form = document.getElementById("loginForm");
+      var btn = document.getElementById("submitBtn");
+      var badge = document.getElementById("stBadge");
+
+      try {
+        var r = await fetch("/portal/auth.php");
+        var j = await r.json();
+        var d = j.data || {};
+        document.getElementById("ipHost").textContent = (d.ip || "-") + " · " + (d.hostname || "-");
+        document.getElementById("macVal").textContent = (d.mac || "-") + (d.randomized ? " · MAC ALEATORIA" : " · Física (OUI)");
+        if (d.authorized) {
+          document.body.classList.remove("unauth");
+          badge.textContent = "Autorizado";
+          okBox.classList.add("show");
+          form.style.display = "none";
+        } else if (d.randomized) {
+          badge.textContent = "MAC aleatoria";
+          errBox.textContent = "MAC aleatoria detectada. Desactive 'Dirección MAC aleatoria' o 'Dirección Wi-Fi privada' en los ajustes de esta red y vuelva a conectarse.";
+          errBox.classList.add("show");
+          btn.disabled = true;
+        } else {
+          badge.textContent = "Requiere acceso";
+        }
+      } catch (_) {
+        badge.textContent = "Sin conexión API";
+      }
+
+      form.addEventListener("submit", async function (ev) {
+        ev.preventDefault();
+        errBox.classList.remove("show");
+        btn.disabled = true;
+        try {
+          var res = await fetch("/portal/auth.php", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ username: document.getElementById("u").value, password: document.getElementById("p").value })
+          });
+          var data = await res.json();
+          if (data.success) {
+            document.body.classList.remove("unauth");
+            badge.textContent = "Autorizado";
+            okBox.textContent = "Bienvenido " + data.data.user + ". Acceso concedido por " + data.data.hours + " horas.";
+            okBox.classList.add("show");
+            form.style.display = "none";
+          } else {
+            errBox.textContent = data.error || "Acceso denegado.";
+            errBox.classList.add("show");
+            btn.disabled = false;
+          }
+        } catch (_) {
+          errBox.textContent = "Error al contactar el servidor de autenticación.";
+          errBox.classList.add("show");
+          btn.disabled = false;
+        }
+      });
+    })();
+  </script>
+</body>
+</html>
